@@ -19,14 +19,43 @@ npm run build
 ADMIN_PASSWORD=choose-one npm start   # everything on http://<your-ip>:3001
 ```
 
+Settings can go in a `.env` file (copy `.env.example`); `npm run dev` and `npm start` read it.
+
 | Setting          | Default | Notes                                      |
 | ---------------- | ------- | ------------------------------------------ |
 | `PORT`           | `3001`  | Game server port                           |
-| `ADMIN_PASSWORD` | `admin` | **Change this** before a real event         |
-| `DATA_DIR`       | `./data`| Games, tasks (`db.json`), photos and cached narrator audio live here |
+| `ADMIN_PASSWORD` | `admin` | **Change this** before a real event. On Vercel there is no default: admin stays locked until it's set |
+| `DATA_DIR`       | `./data`| Games, tasks (`db.json`), photos and cached narrator audio live here (when Redis isn't set) |
+| `KV_REST_API_URL` / `KV_REST_API_TOKEN` | none | Upstash Redis (Vercel's integration sets these; `UPSTASH_REDIS_REST_URL` / `_TOKEN` also work). When set, games, tasks, photos and narrator audio are kept in Redis instead of `DATA_DIR` |
 | `ELEVENLABS_API_KEY` | none | Optional: human-like AI narrator via ElevenLabs (preferred if both keys are set) |
 | `ELEVENLABS_VOICE_ID` | `JBFqnCBsd6RMkjVDRZzb` | Optional: ElevenLabs voice (default "George", a British storyteller) |
 | `OPENAI_API_KEY` | none | Optional: AI narrator via OpenAI `gpt-4o-mini-tts` (voice "fable", told to sound like a creepy British storyteller) |
+
+## Deploy to Vercel (with Upstash Redis)
+
+Vercel runs the API as a serverless function (`api/index.js`, the same Express routes as `server/app.js`)
+and serves the built web app. Its disk is read-only, so everything is kept in Upstash Redis:
+
+- **Games and the task pool:** one JSON document each. Saves are compare-and-set, so simultaneous strikes or
+  joins never overwrite each other; a request that loses the race is redone on the fresh copy.
+- **Photos:** in Redis, served at `/api/photos/<random name>` with a one-year cache, so Vercel's CDN serves
+  repeat views.
+- **Narrator audio** (only with an AI voice key): cached in Redis for 90 days.
+- **Live updates:** a serverless function can't hold a Socket.IO connection, so screens poll
+  `/api/games/<code>` every 2 seconds (every 10 when the tab is hidden). The poll sends the version the
+  screen already has; if nothing changed, the answer is tiny. A screen that acts itself checks again at once.
+  Announcements (strikes, falls, joins…) carry a number, so a screen that missed some catches up; ones older
+  than 2 minutes are skipped.
+- Locally (`npm run dev` / `npm start`) the app still uses Socket.IO pushes, and Redis too if its settings are present.
+
+Rough cost of polling: about one function call and one or two Redis commands per screen every 2 seconds.
+For 20 phones plus the big screen over 4 hours that is about 150,000 requests (21 × 0.5 a second × 14,400 s). That should fit Vercel's and Upstash's
+free tiers, but check your plans' current limits before a big event.
+
+Notes:
+- Rejoining by network address uses the address Vercel reports. Phones on the same Wi-Fi share one public
+  address, so the "same address" shortcut is weaker online (see Disconnects and rejoining).
+- The API is in one function, `api/index.js`; `vercel.json` routes `/api/*` to it and everything else to the app.
 
 ## Pages
 

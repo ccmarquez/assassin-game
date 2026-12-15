@@ -3,14 +3,9 @@
 //                          (default: "George", a British storytelling voice).
 //   OPENAI_API_KEY      -> OpenAI gpt-4o-mini-tts, "fable" voice, steered to a cheeky British game-show host.
 // Without a key the browser's own voice is used instead. Generated audio is cached
-// in DATA_DIR/tts so each line is only paid for once.
-import fs from 'node:fs';
-import path from 'node:path';
+// (DATA_DIR/tts, or the Supabase bucket) so each line is only paid for once.
 import crypto from 'node:crypto';
-
-const DATA_DIR = path.resolve(process.env.DATA_DIR || 'data');
-const CACHE_DIR = path.join(DATA_DIR, 'tts');
-fs.mkdirSync(CACHE_DIR, { recursive: true });
+import { getAudio, putAudio } from './store.js';
 
 const ELEVEN_KEY = process.env.ELEVENLABS_API_KEY;
 const ELEVEN_VOICE = process.env.ELEVENLABS_VOICE_ID || 'JBFqnCBsd6RMkjVDRZzb';
@@ -57,20 +52,22 @@ async function generate(text) {
   fail(404, 'AI narrator is not configured.');
 }
 
-/** Returns the path of an mp3 for this text, generating and caching it if needed. */
+/** Returns mp3 bytes for this text, generating and caching them if needed. */
 export async function speak(text) {
   if (!provider) fail(404, 'AI narrator is not configured.');
   const hash = crypto.createHash('sha256').update(`v5-host:${provider}:${ELEVEN_VOICE}:${text}`).digest('hex').slice(0, 32);
-  const file = path.join(CACHE_DIR, `${hash}.mp3`);
-  if (fs.existsSync(file)) return file;
+  const cached = await getAudio(hash);
+  if (cached) return cached;
   if (!pending.has(hash)) {
     pending.set(
       hash,
       generate(text)
-        .then((buf) => fs.promises.writeFile(file, buf))
+        .then(async (buf) => {
+          await putAudio(hash, buf).catch((e) => console.error('Could not cache narrator audio:', e.message));
+          return buf;
+        })
         .finally(() => pending.delete(hash)),
     );
   }
-  await pending.get(hash);
-  return file;
+  return pending.get(hash);
 }

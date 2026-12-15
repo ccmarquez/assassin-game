@@ -1,4 +1,4 @@
-import { newId, saveImage, deleteImage } from './store.js';
+import { newId } from './ids.js';
 import { DEFAULT_TASKS } from './defaultTasks.js';
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no 0/O/1/I confusion
@@ -26,12 +26,10 @@ function shuffle(arr) {
   return a;
 }
 
-export function createGame(db) {
-  let code;
-  do {
-    code = Array.from({ length: 5 }, () => CODE_ALPHABET[Math.floor(Math.random() * CODE_ALPHABET.length)]).join('');
-  } while (db.games[code]);
-  const game = {
+/** A new game with a random code; the store rejects a code that is already taken. */
+export function createGame() {
+  const code = Array.from({ length: 5 }, () => CODE_ALPHABET[Math.floor(Math.random() * CODE_ALPHABET.length)]).join('');
+  return {
     code,
     status: 'lobby',
     createdAt: Date.now(),
@@ -41,11 +39,10 @@ export function createGame(db) {
     assignments: {}, // attackerId -> { targetId -> task text }
     hits: [],
   };
-  db.games[code] = game;
-  return game;
 }
 
-export function addPlayer(game, { name, avatar, deadPhoto }) {
+/** Checks a join before its photos are uploaded. Returns the cleaned name. */
+export function validateJoin(game, { name, avatar, deadPhoto }) {
   if (game.status !== 'lobby') fail(409, 'This game has already started. Ask the host for a new code.');
   const clean = String(name || '').replace(/\s+/g, ' ').trim().slice(0, 24);
   if (!clean) fail(400, 'Enter your name.');
@@ -55,33 +52,41 @@ export function addPlayer(game, { name, avatar, deadPhoto }) {
   if (game.players.length >= MAX_PLAYERS) fail(409, 'This game is full.');
   if (!avatar) fail(400, 'Snap a selfie first. It is your avatar.');
   if (!deadPhoto) fail(400, 'Take your playing-dead photo too.');
-  const avatarUrl = saveImage(avatar, `avatar-${game.code}`);
-  let deadUrl;
-  try {
-    deadUrl = saveImage(deadPhoto, `dead-${game.code}`);
-  } catch (e) {
-    deleteImage(avatarUrl);
-    throw e;
-  }
+  return clean;
+}
+
+/** avatar and deadPhoto are URLs of photos already saved. */
+export function addPlayer(game, input) {
   const player = {
     id: newId(),
     token: newId(16),
-    name: clean,
-    avatar: avatarUrl,
-    deadPhoto: deadUrl, // kept secret until this player falls
+    name: validateJoin(game, input),
+    avatar: input.avatar,
+    deadPhoto: input.deadPhoto, // kept secret until this player falls
     joinedAt: Date.now(),
   };
   game.players.push(player);
   return player;
 }
 
+/** Returns the photo URLs to delete once the change is saved. */
 export function removePlayer(game, playerId) {
   if (game.status !== 'lobby') fail(409, 'Players can only be removed before the game starts.');
   const p = game.players.find((x) => x.id === playerId) || fail(404, 'Player not found.');
   game.players = game.players.filter((x) => x !== p);
-  deleteImage(p.avatar);
-  deleteImage(p.deadPhoto);
+  return [p.avatar, p.deadPhoto];
 }
+
+const MAX_EVENTS = 30;
+/** Numbers an announcement and keeps the last few, so screens that missed a push can catch up. */
+export function recordEvent(game, event) {
+  game.seq = (game.seq || 0) + 1;
+  const stamped = { ...event, seq: game.seq, at: Date.now() };
+  game.events = [...(game.events || []).slice(-(MAX_EVENTS - 1)), stamped];
+  return stamped;
+}
+
+export const eventsSince = (game, seq) => (game.events || []).filter((e) => e.seq > seq);
 
 /** normalTexts: the NORMAL task pool. HARD tasks are only handed out after an undone strike. */
 export function startGame(game, normalTexts) {
@@ -290,6 +295,7 @@ export function publicState(game, now = Date.now()) {
     endedAt: game.endedAt,
     endReason: game.endReason || null,
     now,
+    seq: game.seq || 0,
     missionsEach: missionsPerPlayer(game.players.length),
     players: game.players.map((p) => ({
       id: p.id,
@@ -509,16 +515,14 @@ export function rejoinStatus(game, requestId, secret) {
   };
 }
 
+/** Returns the photo URLs to delete once the change is saved. */
 export function voidHit(game, hitId) {
   const hit = game.hits.find((h) => h.id === hitId) || fail(404, 'Strike not found.');
   game.hits = game.hits.filter((h) => h !== hit);
-  deleteImage(hit.photo);
+  return [hit.photo];
 }
 
-export function deleteGameFiles(game) {
-  for (const p of game.players) {
-    deleteImage(p.avatar);
-    deleteImage(p.deadPhoto);
-  }
-  for (const h of [...game.hits, ...(game.undone || [])]) deleteImage(h.photo);
-}
+export const gameFiles = (game) => [
+  ...game.players.flatMap((p) => [p.avatar, p.deadPhoto]),
+  ...[...game.hits, ...(game.undone || [])].map((h) => h.photo),
+];

@@ -10,15 +10,28 @@ async function request(url, { method = 'GET', body, headers = {} } = {}) {
     e.status = res.status; // network failures throw without a status
     throw e;
   }
+  // A screen that changed something checks for the new state at once instead of at its next poll.
+  if (method !== 'GET') window.dispatchEvent(new Event(GAME_CHANGED));
   return data;
 }
 
+export const GAME_CHANGED = 'assassin:changed';
+
 const playerHeaders = (token) => ({ 'x-player-token': token });
 
+let infoPromise = null;
+
 export const api = {
-  info: () => request('/api/info'),
+  info: () =>
+    (infoPromise ||= request('/api/info').catch((e) => {
+      infoPromise = null;
+      throw e;
+    })),
   createGame: () => request('/api/games', { method: 'POST' }),
   getGame: (code) => request(`/api/games/${encodeURIComponent(code)}`),
+  /** Polling: v = version held, since = last announcement seen. */
+  pollGame: (code, v, since) =>
+    request(`/api/games/${encodeURIComponent(code)}${v == null ? '' : `?v=${encodeURIComponent(v)}&since=${encodeURIComponent(since ?? 0)}`}`),
   join: (code, body) => request(`/api/games/${encodeURIComponent(code)}/join`, { method: 'POST', body }),
   start: (code) => request(`/api/games/${code}/start`, { method: 'POST' }),
   end: (code, password) => request(`/api/games/${code}/end`, { method: 'POST', headers: { 'x-admin-password': password } }),
